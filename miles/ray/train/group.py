@@ -599,12 +599,16 @@ class TrainerController:
         if export_dir is not None:
             self._weights_export = (exporting_cell, export_dir)
         chosen_cell: TrainerCell = exporting_cell
+        protocol_class = get_weight_transfer_protocol_class(self.args)
 
-        def update_on_first_alive(_attempt: int):
+        async def update_on_first_alive(attempt: int):
             nonlocal chosen_cell
             cell = self._first_alive_cell()
             chosen_cell = cell
-            return self._execute_on(
+            # a sender that died midway leaves its session open, and the engine refuses the next one
+            if attempt > 0 and protocol_class.use_weight_update_session:
+                await self._close_stale_sessions(info)
+            return await self._execute_on(
                 cell,
                 "update_weights",
                 timeout=self.args.update_weights_timeout,
@@ -617,9 +621,20 @@ class TrainerController:
 
         # Catch with vanilla retry: cells w/ exceptions are auto marked errored, thus retry will find the next one.
         # A protocol that cannot change senders gets one attempt, so its failure surfaces as it is.
-        sender_failover = get_weight_transfer_protocol_class(self.args).supports_sender_failover
+        sender_failover = protocol_class.supports_sender_failover
         outputs = await retry(update_on_first_alive, max_attempts=RETRY_MAX_ATTEMPTS if sender_failover else 1)
         return _unique(outputs), chosen_cell
+
+    async def _close_stale_sessions(self, info: UpdatableEngines) -> None:
+        """Close the weight-update session that a dead sender may have left open on each engine."""
+        for cell_id, engine in zip(info.engine_cell_ids, info.rollout_engines, strict=True):
+            try:
+                await asyncio.wait_for(
+                    engine.end_weight_update(), timeout=self.args.update_weight_engine_request_timeout
+                )
+            except Exception:
+                # expected when the sender died before it opened a session
+                logger.warning(f"could not close a stale weight-update session on {cell_id}", exc_info=True)
 
     async def _update_weights_on_every_alive_cell(
         self, info: UpdatableEngines, *, debug_weight_update_id: str, rollout_id: int | None, export_dir: str | None
