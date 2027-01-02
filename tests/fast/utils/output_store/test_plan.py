@@ -209,6 +209,24 @@ class TestEdits:
         plan.validate(num_tokens=8, response_length=5)
         assert plan.insert_tokens(0) == plan
 
+    def test_forwarded_rows_are_where_the_next_incremental_forward_continues(self):
+        turn1 = response("a", prompt=3, output=2, requested={R3})
+        observed = turn1.insert_tokens(3)
+        start = observed.fields[R3].num_forwarded_rows()
+        assert start == turn1.fields[R3].num_forwarded_rows() == 4  # the observation's rows are not forwarded
+        turn2 = StorePlan.from_response(
+            Ref("b", (part(R3, (4, 2, 4)),)),
+            request=request({R3}, routed_experts_start_len=start),
+            num_tokens=9,
+            response_length=1,
+        )
+
+        plan = observed.append_response(turn2)
+
+        assert segs(plan, R3) == [("a", 0, 4), ("b", 0, 4)]
+        assert plan.fields[R3].num_forwarded_rows() == 8
+        assert RoutedExpertsSegments().num_forwarded_rows() == 0
+
     def test_an_incremental_forward_cannot_keep_rows_no_forward_ran(self):
         # 3 observation tokens after rows 0..3, but the next object starts at position 6.
         before = response("a", prompt=3, output=2, requested={R3}).insert_tokens(3)

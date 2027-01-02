@@ -10,11 +10,13 @@ import pytest
 from sglang.srt.state_capturer.routed_experts_codec import BASE64_INT32, ZSTD, RoutedExpertsEncoder
 from tests.ci.ci_register import register_cpu_ci
 from tests.fast.fixtures.generation_fixtures import GenerateEnv, generation_env, listify, make_sample, run_generate
+from tests.fast.utils.output_store.test_plan import Ref, fake_store_refs, part
 
 from miles.rollout.session.types import SessionServerInstance
 from miles.rollout.session.v2.metrics import SESSION_ROLLOUT_METRICS_KEY
 from miles.utils.chat_template_utils import TITOTokenizerType, get_tito_tokenizer
 from miles.utils.function_registry import function_registry
+from miles.utils.output_store.plan import RoutedExpertsSegments
 from miles.utils.processing_utils import load_tokenizer
 from miles.utils.test_utils import mock_tools
 from miles.utils.test_utils.mock_sglang_server import ProcessResult, ProcessResultMetaInfo
@@ -783,6 +785,47 @@ class TestRoutedExpertsMultiTurn:
         sample = result.sample[-1] if isinstance(result.sample, list) else result.sample
         np.testing.assert_array_equal(sample.rollout_routed_experts, rows)
         assert sample.rollout_routed_experts.dtype == np.uint8
+        sample.validate()
+
+    @pytest.mark.parametrize("variant", ["multi_turn"])
+    @pytest.mark.parametrize(
+        "generation_env",
+        [{"args_kwargs": {"use_rollout_routing_replay": True, "num_layers": 2}}],
+        indirect=True,
+    )
+    def test_second_turn_keeps_the_first_turns_stored_rows(self, variant, generation_env, monkeypatch):
+        """With the output store the held rows are in the sample's plan, not inline.
+
+        The second turn must still ask only for the rows after them: a request without a start position has
+        SGLang store every row again, and those replace the routes the first turn was decoded with.
+        """
+        fake_store_refs(monkeypatch)
+        # Set after parsing, which requires a Mooncake deployment for the flag.
+        generation_env.args = generation_env.args.model_copy(update={"use_output_store": True})
+        S = TwoTurnStub
+        first_rows = len(S.FIRST_PROMPT_TOKEN_IDS) + token_len(S.FIRST_RESPONSE) - 1
+        num_rows = len(S.SECOND_PROMPT_TOKEN_IDS) + token_len(S.SECOND_RESPONSE) - 1
+
+        def process_fn(prompt: str) -> ProcessResult:
+            text, key, end = {
+                S.FIRST_PROMPT: (S.FIRST_RESPONSE, "turn1", first_rows),
+                S.SECOND_PROMPT: (S.SECOND_RESPONSE, "turn2", num_rows),
+            }[prompt]
+            # As SGLang: the object holds the rows from the request's start position on.
+            start = generation_env.mock_server.request_log[-1].get("routed_experts_start_len", 0)
+            stored = Ref(key, (part(RoutedExpertsSegments.name, (end - start, 2, 4)),))
+            return ProcessResult(text=text, meta_info=ProcessResultMetaInfo(output_store_ref=stored.to_builtins()))
+
+        generation_env.mock_server.process_fn = process_fn
+        result = _run_generate(variant, generation_env, make_sample(prompt=S.PROMPT), DEFAULT_SAMPLING_PARAMS)
+
+        assert [request.get("routed_experts_start_len") for request in result.requests] == [None, first_rows]
+        sample = result.sample
+        segments = sample.rollout_store_plan.fields[RoutedExpertsSegments.name].segs
+        assert [(seg.ref.key, seg.start, seg.end) for seg in segments] == [
+            ("turn1", 0, first_rows),
+            ("turn2", 0, num_rows - first_rows),
+        ]
         sample.validate()
 
 

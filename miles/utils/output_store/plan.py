@@ -246,6 +246,14 @@ class ForwardSegments(Segments):
             raise StorePlanError(f"{self.name} continues from row {covered}, past rows no forward ran")
         return type(self)(kept + new.segs[1 if covered else 0 :])
 
+    def num_forwarded_rows(self) -> int:
+        """Rows a forward produced, leaving out the trailing ref-less rows of tokens no forward ran yet.
+
+        The position an incremental forward continues from: ``append`` keeps the rows before it.
+        """
+        stored = itertools.takewhile(lambda seg: seg.ref is not None, self.segs)
+        return sum(seg.end - seg.start for seg in stored)
+
     def insert(self, n: int) -> Segments:
         # Ref-less rows until the next forward replaces them; range_reads pads them with -1, as inline.
         return type(self)(self.segs + (Seg(None, 0, n),)) if n else self

@@ -22,7 +22,9 @@ from miles.rollout.generate_utils.tool_call_utils import (
 from miles.router.dynamo.api_client import post_generate
 from miles.utils.function_registry import load_function
 from miles.utils.lifecycle import TrajectoryLifecycle
+from miles.utils.output_store.plan import RoutedExpertsSegments
 from miles.utils.routed_experts import num_forwarded_rows
+from miles.utils.types import Sample
 
 
 async def generate(input: GenerateFnInput) -> GenerateFnOutput:
@@ -61,7 +63,7 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
             kv_cache_namespace=sample.kv_cache_namespace,
             request_priority=sample.request_priority,
             # padded tool-observation rows are left for this forward to fill
-            routed_experts_start_len=num_forwarded_rows(sample.rollout_routed_experts),
+            routed_experts_start_len=_num_held_routed_experts_rows(sample),
         )
         if payload is None:
             sample.status = halt_status
@@ -100,6 +102,14 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
             sample.metadata["messages"] = list(trajectory)
 
     return GenerateFnOutput(samples=sample)
+
+
+def _num_held_routed_experts_rows(sample: Sample) -> int:
+    """R3 rows earlier turns' forwards produced, inline or, with ``--use-output-store``, in the sample's plan."""
+    if (plan := sample.rollout_store_plan) is None:
+        return num_forwarded_rows(sample.rollout_routed_experts)
+    segments = plan.fields.get(RoutedExpertsSegments.name)
+    return 0 if segments is None else segments.num_forwarded_rows()
 
 
 def _add_arguments(parser: argparse.ArgumentParser):
