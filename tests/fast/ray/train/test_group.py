@@ -1679,10 +1679,17 @@ def _make_partial_target_controller(cells: list[_FakeTrainerCell], *, timeout: f
     return controller
 
 
+class _FakeEngine:
+    """Not a mock, because the tests with real trainer actors send the engines through Ray, which pickles them."""
+
+    async def abort_weight_update(self) -> None:
+        pass
+
+
 def _make_engines(num_engines: int) -> UpdatableEngines:
     cell_ids = [f"rollout-{i}" for i in range(num_engines)]
     return UpdatableEngines(
-        rollout_engines=[MagicMock(abort_weight_update=AsyncMock()) for _ in cell_ids],
+        rollout_engines=[_FakeEngine() for _ in cell_ids],
         engine_gpu_counts=[1] * len(cell_ids),
         engine_gpu_offsets=list(range(len(cell_ids))),
         engine_cell_ids=cell_ids,
