@@ -528,6 +528,21 @@ class SGLangApiClient:
         sessions) and apply the streamed LoRA stash."""
         return await self._make_request("end_weight_update", {"expected_lora_checksums": expected_lora_checksums})
 
+    async def abort_weight_update(self) -> None:
+        """Leave the engine without an open weight-update session; do nothing if it has none.
+
+        Streamed adapters are discarded. Base weights already written stay, so a full update must follow before
+        the engine generates again. Raises if the engine does not confirm, since its session may still be open.
+        """
+        try:
+            await self._make_request("end_weight_update", {"abort": True})
+        except httpx.HTTPStatusError as e:
+            # A 400 is the engine's own answer: it had no session, or it closed one whose weights are incomplete.
+            # Either way none is open now.
+            if e.response.status_code != httpx.codes.BAD_REQUEST:
+                raise
+            logger.info("abort_weight_update on %s: %s", self.server_url, e.response.text)
+
     async def update_weight_version(self, weight_version: str, abort_all_requests: bool = False):
         return await self._make_request(
             "update_weight_version",

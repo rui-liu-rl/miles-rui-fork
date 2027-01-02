@@ -215,6 +215,7 @@ def _make_broadcast_args() -> SimpleNamespace:
         custom_weight_transfer_protocol_path=None,
         train_backend="megatron",
         update_weights_timeout=None,
+        update_weight_engine_request_timeout=60.0,
     )
 
 
@@ -1669,6 +1670,7 @@ def _make_partial_target_controller(cells: list[_FakeTrainerCell], *, timeout: f
         update_weight_transfer_mode="p2p",
         custom_weight_transfer_protocol_path=None,
         update_weights_timeout=timeout,
+        update_weight_engine_request_timeout=60.0,
     )
     controller._trainer_id = "trainer-0"
     controller._cells_by_id = {cell.cell_id: cell for cell in cells}
@@ -1680,7 +1682,7 @@ def _make_partial_target_controller(cells: list[_FakeTrainerCell], *, timeout: f
 def _make_engines(num_engines: int) -> UpdatableEngines:
     cell_ids = [f"rollout-{i}" for i in range(num_engines)]
     return UpdatableEngines(
-        rollout_engines=[MagicMock() for _ in cell_ids],
+        rollout_engines=[MagicMock(abort_weight_update=AsyncMock()) for _ in cell_ids],
         engine_gpu_counts=[1] * len(cell_ids),
         engine_gpu_offsets=list(range(len(cell_ids))),
         engine_cell_ids=cell_ids,

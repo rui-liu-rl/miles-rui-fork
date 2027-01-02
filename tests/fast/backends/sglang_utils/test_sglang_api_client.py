@@ -21,7 +21,7 @@ class _FakeResponse:
 
     def raise_for_status(self):
         if self.status_code >= 400:
-            raise httpx.HTTPStatusError(f"status {self.status_code}", request=None, response=None)
+            raise httpx.HTTPStatusError(f"status {self.status_code}", request=None, response=self)
 
     def json(self):
         if not self.content:
@@ -481,6 +481,27 @@ class TestMakeRequest:
             await client.begin_weight_update()
 
         assert excinfo.value.__notes__ == ["response.text='cuda oom'"]
+
+
+class TestAbortWeightUpdate:
+    async def test_it_ends_the_session_and_discards_what_was_streamed(self, client, recorder):
+        await client.abort_weight_update()
+
+        ((verb, url, kwargs),) = recorder.calls
+        assert (verb, url, kwargs["json"]) == ("post", f"{SERVER_URL}/end_weight_update", {"abort": True})
+
+    @pytest.mark.parametrize("reason", ["no weight-update session is open", "target: weights are incomplete"])
+    async def test_an_engine_that_answers_400_has_no_open_session(self, client, monkeypatch, reason):
+        """sglang clears the session before it reports that the weights are incomplete."""
+        _Recorder().install(monkeypatch, responses=[_FakeResponse(status_code=400, text=reason)])
+
+        await client.abort_weight_update()
+
+    async def test_any_other_error_raises_because_the_session_may_still_be_open(self, client, monkeypatch):
+        _Recorder().install(monkeypatch, responses=[_FakeResponse(status_code=500, text="scheduler died")])
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.abort_weight_update()
 
 
 class TestHealthGenerate:

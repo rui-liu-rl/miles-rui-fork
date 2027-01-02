@@ -626,15 +626,25 @@ class TrainerController:
         return _unique(outputs), chosen_cell
 
     async def _close_stale_sessions(self, info: UpdatableEngines) -> None:
-        """Close the weight-update session that a dead sender may have left open on each engine."""
-        for cell_id, engine in zip(info.engine_cell_ids, info.rollout_engines, strict=True):
-            try:
-                await asyncio.wait_for(
-                    engine.end_weight_update(), timeout=self.args.update_weight_engine_request_timeout
-                )
-            except Exception:
-                # expected when the sender died before it opened a session
-                logger.warning(f"could not close a stale weight-update session on {cell_id}", exc_info=True)
+        """Close the weight-update session that a dead sender may have left open on each engine.
+
+        An engine that does not confirm would refuse every later sender, and each refusal would kill a healthy
+        cell. So this stops the update instead of letting the next cell try.
+        """
+        timeout = self.args.update_weight_engine_request_timeout
+        results = await asyncio.gather(
+            *[asyncio.wait_for(engine.abort_weight_update(), timeout=timeout) for engine in info.rollout_engines],
+            return_exceptions=True,
+        )
+        errors = {
+            cell_id: result
+            for cell_id, result in zip(info.engine_cell_ids, results, strict=True)
+            if isinstance(result, BaseException)
+        }
+        if errors:
+            raise NonRetryableError(
+                f"Cannot change the weight-update sender: no confirmation that the old session is closed on {errors!r}"
+            ) from next(iter(errors.values()))
 
     async def _update_weights_on_every_alive_cell(
         self, info: UpdatableEngines, *, debug_weight_update_id: str, rollout_id: int | None, export_dir: str | None
